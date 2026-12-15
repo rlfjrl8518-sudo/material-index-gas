@@ -210,8 +210,17 @@ function _listPendingImages(folder, processedNamesMap, limit) {
 // 시트에 어떻게 쓸지(새 행 추가 vs 기존 행 덮어쓰기)와 ok/mismatch/needCheck 집계는 호출부 몫.
 // --------------------------------------------------
 function _analyzeAndBuildRows(inspectionId, items, criteria) {
+  // 공개 링크 설정을 setFilePublic(파일마다 순차 2회 호출)로 하면 20장에 40번 왕복이라, 권한 추가를 한 번에 동시에 보낸다.
+  const token = ScriptApp.getOAuthToken();
+  UrlFetchApp.fetchAll(items.map(function (item) {
+    return {
+      url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(item.fileId) + '/permissions?supportsAllDrives=true',
+      method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + token },
+      payload: JSON.stringify({ role: 'reader', type: 'anyone' }), muteHttpExceptions: true
+    };
+  }));
   const prepared = items.map(function (item) {
-    return { fileId: item.fileId, fileName: item.fileName, imagePublicUrl: setFilePublic(item.fileId) };
+    return { fileId: item.fileId, fileName: item.fileName, imagePublicUrl: 'https://drive.google.com/uc?export=view&id=' + item.fileId };
   });
   const analyses = analyzeImagesWithOpenAIBatch(prepared, criteria);
   return prepared.map(function (it, idx) {

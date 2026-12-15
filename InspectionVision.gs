@@ -176,9 +176,11 @@ function analyzeImagesWithOpenAIBatch(items, criteria) {
   if (!getAiProjectId()) return items.map(() => ({ error: true, message: 'GCP 프로젝트 ID가 설정되지 않았습니다.' }));
 
   const logoBlob = (criteria.logo && criteria.logo.use && criteria.logo.value) ? _resolveDriveRefToBlob(criteria.logo.value) : null;
-  const built = items.map(item => {
+  const blobs = _fetchDriveFiles(items.map(item => item.fileId)); // 한 장씩 받던 것을 동시에(Registration.gs)
+  const built = items.map((item, i) => {
     try {
-      const blob = DriveApp.getFileById(item.fileId).getBlob();
+      const blob = blobs[i];
+      if (!blob) throw new Error('Drive에서 내려받지 못함');
       return { parts: _buildVisionParts(blob, logoBlob, criteria), size: _imageSize(blob.getBytes()), error: null };
     } catch (e) {
       return { parts: null, error: '이미지 파일을 읽을 수 없습니다: ' + e.message };
