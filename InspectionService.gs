@@ -237,13 +237,16 @@ function _buildResultRow(inspectionId, fileName, imagePublicUrl, analysis, crite
   const opts = criteria.options;
   const failed = !!analysis.error;
 
-  const productResult = judgeField(criteria.productName.value, criteria.productName.use, failed ? null : analysis.productText, opts, false);
-  const reviewResult = judgeField(criteria.reviewNumber.value, criteria.reviewNumber.use, failed ? null : analysis.reviewText, opts, true);
-  const extra1Result = _judgeExtraPhrase(criteria.extra1, failed ? null : analysis, opts);
-  const extra2Result = _judgeExtraPhrase(criteria.extra2, failed ? null : analysis, opts);
+  // 실패 시 analysis({error, message})를 그대로 넘겨 결과 칸에 실패 사유가 남게 한다
+  const boxes = (!failed && analysis.boxes) || {};
+  const size = failed ? null : analysis.size;
+  const productResult = downgradeTinyText(judgeField(criteria.productName.value, criteria.productName.use, failed ? analysis : analysis.productText, opts, false), boxes.상품명, size);
+  const reviewResult = downgradeTinyText(judgeField(criteria.reviewNumber.value, criteria.reviewNumber.use, failed ? analysis : analysis.reviewText, opts, true), boxes.심의필, size);
+  const extra1Result = _judgeExtraPhrase(criteria.extra1, analysis, opts);
+  const extra2Result = _judgeExtraPhrase(criteria.extra2, analysis, opts);
   const extraCombined = _combineExtraResults(extra1Result, extra2Result);
-  const logoResult = judgeLogo(criteria.logo, failed ? null : analysis.logo);
-  const fontResult = judgeFont(criteria.font, failed ? null : analysis.font);
+  const logoResult = judgeLogo(criteria.logo, failed ? analysis : analysis.logo);
+  const fontResult = judgeFont(criteria.font, failed ? analysis : analysis.font);
 
   const finalResult = computeFinalResult([productResult, reviewResult, extraCombined.overall, logoResult]);
 
@@ -284,7 +287,7 @@ function _buildResultRow(inspectionId, fileName, imagePublicUrl, analysis, crite
 // 모든 판독에서 찾으면 일치, 모든 판독에서 못 찾으면 불일치, 판독마다 다르면 확인 필요.
 function _judgeExtraPhrase(extraCriteria, analysis, opts) {
   if (!extraCriteria || !extraCriteria.use) return null;
-  if (!analysis || analysis.error) return { result: '확인 필요', recognizedText: '', reason: 'API 응답 실패' };
+  if (!analysis || analysis.error) return { result: '확인 필요', recognizedText: (analysis && analysis.message) || 'API 응답 실패', reason: 'API 응답 실패' };
 
   const allTexts = Array.isArray(analysis.allTexts) ? analysis.allTexts : [];
   const reads = Array.isArray(analysis.allTextsReads) && analysis.allTextsReads.length ? analysis.allTextsReads : [allTexts];

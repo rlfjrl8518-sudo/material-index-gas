@@ -86,7 +86,8 @@ function judgeField(baseValue, useFlag, recognizedObj, options, isReviewNumber) 
   if (!useFlag) return null;
 
   if (!recognizedObj || recognizedObj.error) {
-    return { result: '확인 필요', recognizedText: '', diff: '', reason: 'API 응답 실패' };
+    const why = (recognizedObj && recognizedObj.message) || 'API 응답 실패';
+    return { result: '확인 필요', recognizedText: '', diff: '[' + why + ']', reason: why };
   }
 
   const text = (recognizedObj.text || '').trim();
@@ -104,7 +105,7 @@ function judgeField(baseValue, useFlag, recognizedObj, options, isReviewNumber) 
 
   const normReads = reads.map(function (r) { return normalizeText(r, options, isReviewNumber); });
   if (normReads.some(function (r) { return r !== normReads[0]; })) {
-    return { result: '확인 필요', recognizedText: reads.join(' / '), diff: '', reason: '판독 결과 상이' };
+    return { result: '확인 필요', recognizedText: reads.join(' / '), diff: '[2회 판독 결과 상이]', reason: '판독 결과 상이' };
   }
 
   const normBase = normalizeText(baseValue, options, isReviewNumber);
@@ -113,7 +114,31 @@ function judgeField(baseValue, useFlag, recognizedObj, options, isReviewNumber) 
   if (normBase === normRec) {
     return { result: '일치', recognizedText: text, diff: '' };
   }
-  return { result: '불일치', recognizedText: text, diff: diffText(baseValue, text) };
+  return { result: '불일치', recognizedText: text, diff: diffText(_diffView(baseValue), _diffView(text)) };
+}
+
+// 차이 표시용 — 판정에서 무시하는 공백·호환 문자(Ⅱ↔II) 차이까지 diff에 섞이면 진짜 차이가 묻힌다
+// (2026-12-15: 기준값에서 '보험'이 빠진 건데 diff는 '경증간편건강Ⅱ → 경증 간편건강보험 II'로 나왔다).
+function _diffView(s) {
+  return normalizeCompatChars(String(s || '').normalize('NFKC')).replace(/\s+/g, '');
+}
+
+// --------------------------------------------------
+// 너무 작은 글자 — 실측(2026-12-15, 소형 배너 11장)에서 글자 높이 10px 미만은 3.5/3.7/3.8-flash·3.1-pro 모두
+// 숫자를 지어냈고(194733→104733, 기간도 엉뚱하게), 두 판독이 같은 오독을 내기도 해 이중 판독으로도 못 거른다.
+// 그런 글자의 '불일치'는 확정하지 않고 '확인 필요'로 돌려 사람이 원본을 보게 한다. '일치'는 우연히 기준값과
+// 똑같이 오독될 리 없으므로 그대로 둔다. box: [ymin,xmin,ymax,xmax](0~1000), size: {w,h} 픽셀.
+// --------------------------------------------------
+const MIN_TEXT_PX = 10;
+
+function downgradeTinyText(res, box, size) {
+  if (!res || res.result !== '불일치' || !size || !size.h) return res;
+  const px = box ? (box[2] - box[0]) / 1000 * size.h : null;
+  // 문구를 아예 못 찾았으면(박스 없음) 이미지가 작을 때만 — 작은 배너는 글자가 있어도 못 찾는다
+  if (px === null ? Math.min(size.w, size.h) >= 300 : px >= MIN_TEXT_PX) return res;
+  const why = (px === null ? '작은 이미지(' + size.w + 'x' + size.h + ')에서 문구를 못 찾음' : '글자 높이 약 ' + Math.round(px) + 'px') +
+    ' — AI 판독 신뢰 불가, 원본 육안 확인';
+  return { result: '확인 필요', recognizedText: res.recognizedText, diff: '[' + why + '] ' + (res.diff || ''), reason: why };
 }
 
 // --------------------------------------------------

@@ -10,7 +10,8 @@
 // generateContent 엔드포인트를 쓴다 — responseSchema로 JSON 형태를 강제하기 위해).
 // 모델 비교(2026-10-27): 3.5-flash(low)가 3.1-pro와 같은 정확도에 3~4배 빠르고, 3.5-flash-lite는 숫자를 지어내 제외.
 const AI_MODEL = 'google/gemini-3.5-flash';
-const VISION_CONCURRENCY = 8; // fetchAll 한 번에 동시 발사할 요청 수(이미지당 판독 2건) — 새 프로젝트는 8건 이상 동시 호출 시 429가 났다(2026-10-27 실측)
+const VISION_CONCURRENCY = 40; // fetchAll 한 번에 동시 발사할 요청 수(이미지당 판독 2건) — 배치 20장(40건)을 한 번에. 2026-12-15 실측 40건 동시에도 429 없음(10-27엔 8건에서 났음)
+const VISION_CALL_TIMEOUT_MS = 30000; // 호출 1건 제한시간 — 보통 2~6초인데 가끔 1건이 2분씩 걸려 fetchAll 전체가 그 1건을 기다렸다(2026-12-15 11장 120초). 끊고 다음 라운드에서 재시도한다(Vercel GAS 호환 레이어 옵션, GAS UrlFetchApp은 무시)
 const VISION_TIME_BUDGET_MS = 4 * 60 * 1000; // 배치 1회 분석에 쓸 최대 시간(GAS 6분 한도 - 시트 기록 여유)
 const VISION_MAX_RETRY = 3; // 호출(429·5xx)/파싱 실패 시 재시도 횟수
 
@@ -126,7 +127,8 @@ function _visionRequestOptions(parts, read) {
         thinkingConfig: { thinkingLevel: 'LOW' }
       }
     }),
-    muteHttpExceptions: true
+    muteHttpExceptions: true,
+    timeoutMs: VISION_CALL_TIMEOUT_MS
   };
 }
 
@@ -176,7 +178,8 @@ function analyzeImagesWithOpenAIBatch(items, criteria) {
   const logoBlob = (criteria.logo && criteria.logo.use && criteria.logo.value) ? _resolveDriveRefToBlob(criteria.logo.value) : null;
   const built = items.map(item => {
     try {
-      return { parts: _buildVisionParts(DriveApp.getFileById(item.fileId).getBlob(), logoBlob, criteria), error: null };
+      const blob = DriveApp.getFileById(item.fileId).getBlob();
+      return { parts: _buildVisionParts(blob, logoBlob, criteria), size: _imageSize(blob.getBytes()), error: null };
     } catch (e) {
       return { parts: null, error: '이미지 파일을 읽을 수 없습니다: ' + e.message };
     }
@@ -225,7 +228,36 @@ function analyzeImagesWithOpenAIBatch(items, criteria) {
       pending = stillPending;
     }
   }
-  return reads.map(_mergeVisionReads);
+  return reads.map((rs, i) => {
+    const merged = _mergeVisionReads(rs);
+    if (!merged.error) merged.size = built[i].size;
+    return merged;
+  });
+}
+
+// 이미지 헤더에서 가로·세로 픽셀을 읽는다(PNG/JPEG/WEBP). 문구 박스 높이를 픽셀로 환산해 '너무 작은 글자'를 가려내는 데 쓴다.
+// GAS getBytes()는 부호 있는 바이트라 & 255로 읽는다. 모르는 형식이면 null.
+function _imageSize(bytes) {
+  const u = i => bytes[i] & 255;
+  const be16 = i => (u(i) << 8) | u(i + 1);
+  const be32 = i => ((u(i) << 24) | (u(i + 1) << 16) | (u(i + 2) << 8) | u(i + 3)) >>> 0;
+  if (u(0) === 0x89 && u(1) === 0x50 && u(2) === 0x4E && u(3) === 0x47) return { w: be32(16), h: be32(20) };
+  if (u(0) === 0xFF && u(1) === 0xD8) {
+    for (let i = 2; i + 9 < bytes.length;) {
+      if (u(i) !== 0xFF) { i++; continue; }
+      const m = u(i + 1);
+      if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) return { w: be16(i + 7), h: be16(i + 5) };
+      i += 2 + (m === 0xD8 || (m >= 0xD0 && m <= 0xD7) || m === 0x01 ? 0 : be16(i + 2));
+    }
+    return null;
+  }
+  if (u(0) === 0x52 && u(8) === 0x57) { // RIFF....WEBP
+    const tag = String.fromCharCode(u(12), u(13), u(14), u(15));
+    if (tag === 'VP8X') return { w: 1 + (u(24) | u(25) << 8 | u(26) << 16), h: 1 + (u(27) | u(28) << 8 | u(29) << 16) };
+    if (tag === 'VP8 ') return { w: (u(26) | u(27) << 8) & 0x3FFF, h: (u(28) | u(29) << 8) & 0x3FFF };
+    if (tag === 'VP8L') return { w: 1 + (((u(22) & 0x3F) << 8) | u(21)), h: 1 + (((u(24) & 0x0F) << 10) | (u(23) << 2) | ((u(22) & 0xC0) >> 6)) };
+  }
+  return null;
 }
 
 // 독립 판독 결과들 → judgeField 등이 쓰는 분석 결과 1건.

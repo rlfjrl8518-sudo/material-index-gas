@@ -161,7 +161,8 @@ function _tagRequestOptions(parts, schema) {
         thinkingConfig: { thinkingLevel: 'LOW' }
       }
     }),
-    muteHttpExceptions: true
+    muteHttpExceptions: true,
+    timeoutMs: VISION_CALL_TIMEOUT_MS
   };
 }
 
